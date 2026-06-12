@@ -35,6 +35,8 @@ SCHEMA = {
         {"name": "email",            "dataType": ["text"]},
         {"name": "language",         "dataType": ["text"]},
         {"name": "total_score",      "dataType": ["number"]},
+        # ✅ إضافة جديدة: المسمى الوظيفي
+        {"name": "job_title",        "dataType": ["text"]},
     ],
 }
 
@@ -85,7 +87,7 @@ def index_candidates(candidates: list[dict]) -> int:
         batch.batch_size = 10
 
         for c in candidates:
-            # أنشئ نص شامل للـ embedding
+            # ✅ إصلاح 1: نص embedding أغنى بالمعلومات
             embedding_text = _build_embedding_text(c)
 
             # احسب الـ vector
@@ -95,7 +97,8 @@ def index_candidates(candidates: list[dict]) -> int:
             skills = c.get("skills", [])
             properties = {
                 "file_name":        c.get("file_name", ""),
-                "full_text":        c.get("text", "")[:2000],
+                # ✅ إصلاح 2: زيادة حد النص من 2000 إلى 5000 حرف
+                "full_text":        c.get("text", "")[:5000],
                 "skills":           json.dumps(skills if isinstance(skills, list) else list(skills)),
                 "top_category":     c.get("top_category", "") or "",
                 "education_level":  c.get("education_level", "") or "",
@@ -103,6 +106,8 @@ def index_candidates(candidates: list[dict]) -> int:
                 "email":            c.get("email", "") or "",
                 "language":         c.get("language", "") or "",
                 "total_score":      float(c.get("total_score") or 0),
+                # ✅ إصلاح 3: إضافة المسمى الوظيفي
+                "job_title":        c.get("job_title", "") or "",
             }
 
             batch.add_data_object(
@@ -111,7 +116,7 @@ def index_candidates(candidates: list[dict]) -> int:
                 vector=vector,
             )
             count += 1
-            print(f"  📥 Indexed: {c.get('file_name')}")
+            print(f"  📥 Indexed: {c.get('file_name')} | score={c.get('total_score')} | text_len={len(c.get('text',''))}")
 
     print(f"✅ Indexed {count} candidates in Weaviate")
     return count
@@ -121,15 +126,29 @@ def _build_embedding_text(candidate: dict) -> str:
     """
     بنشئ نص مركّز للـ embedding
     بيجمع أهم المعلومات عن المرشح
+
+    ✅ التحسينات:
+    - أضفنا المسمى الوظيفي job_title
+    - زيادة حد النص من 500 إلى 1000 حرف
+    - تكرار المهارات والتخصص لتقوية وزنهم في الـ vector
     """
     parts = []
 
+    # ✅ المسمى الوظيفي له وزن عالي — نضيفه أول
+    if candidate.get("job_title"):
+        parts.append(f"Job title: {candidate['job_title']}")
+
     skills = candidate.get("skills", [])
     if isinstance(skills, list) and skills:
-        parts.append("Skills: " + ", ".join(skills))
+        skills_str = ", ".join(skills)
+        # ✅ تكرار المهارات مرتين يزيد وزنها في الـ embedding
+        parts.append(f"Skills: {skills_str}")
+        parts.append(f"Technical expertise: {skills_str}")
 
     if candidate.get("top_category"):
+        # ✅ تكرار التخصص أيضاً
         parts.append(f"Domain: {candidate['top_category']}")
+        parts.append(f"Specialization: {candidate['top_category']}")
 
     if candidate.get("education_level"):
         parts.append(f"Education: {candidate['education_level']}")
@@ -137,10 +156,10 @@ def _build_embedding_text(candidate: dict) -> str:
     if candidate.get("experience_years"):
         parts.append(f"Experience: {candidate['experience_years']} years")
 
-    # أضف جزء من النص الأصلي
+    # ✅ إصلاح 2: زيادة حد النص من 500 إلى 1000 حرف
     text = candidate.get("text", "")
     if text:
-        parts.append(text[:500])
+        parts.append(text[:1000])
 
     return " | ".join(parts)
 
@@ -149,7 +168,8 @@ def _build_embedding_text(candidate: dict) -> str:
 def search_candidates(
     query: str,
     top_k: int = 5,
-    min_score: float = 0.0,
+    # ✅ إصلاح 4: رفع الحد الأدنى من 0.0 إلى 0.5 لضمان جودة النتائج
+    min_score: float = 0.5,
 ) -> list[dict]:
     """
     ابحث عن مرشحين بالسؤال الطبيعي.
@@ -157,15 +177,16 @@ def search_candidates(
     Args:
         query: السؤال بالعربي أو الإنجليزي
         top_k: عدد النتائج
-        min_score: الحد الأدنى للـ similarity
+        min_score: الحد الأدنى للـ similarity (0.5 = 50% تشابه كحد أدنى)
 
     Returns:
-        قائمة المرشحين المطابقين مع scores
+        قائمة المرشحين المطابقين مع scores مرتبة تنازلياً
     """
     client = get_client()
 
-    # احسب vector للسؤال
-    query_vector = embedder.encode(query).tolist()
+    # ✅ إصلاح 5: تحسين نص الاستعلام قبل التحويل لـ vector
+    enhanced_query = _enhance_query(query)
+    query_vector = embedder.encode(enhanced_query).tolist()
 
     try:
         result = (
@@ -173,17 +194,18 @@ def search_candidates(
             .get("Candidate", [
                 "file_name", "skills", "education_level",
                 "experience_years", "email", "top_category",
-                "total_score", "language"
+                "total_score", "language", "job_title",
             ])
             .with_near_vector({"vector": query_vector})
-            .with_limit(top_k)
+            # ✅ إصلاح 6: نجيب ضعف top_k ونفلتر بعدين، بدل ما نقطع النتائج مبكراً
+            .with_limit(top_k * 2)
             .with_additional(["certainty", "distance"])
             .do()
         )
 
         candidates = result.get("data", {}).get("Get", {}).get("Candidate", [])
 
-        # نظّف النتائج
+        # نظّف النتائج وفلتر بالـ min_score
         output = []
         for c in candidates:
             certainty = c.get("_additional", {}).get("certainty", 0)
@@ -203,14 +225,28 @@ def search_candidates(
                     "top_category":     c.get("top_category"),
                     "total_score":      c.get("total_score"),
                     "language":         c.get("language"),
+                    "job_title":        c.get("job_title"),
                     "similarity":       round(certainty * 100, 1),
                 })
 
-        return output
+        # ✅ إصلاح 7: ترتيب النتائج بالـ similarity تنازلياً وإرجاع top_k فقط
+        output.sort(key=lambda x: x["similarity"], reverse=True)
+        return output[:top_k]
 
     except Exception as e:
         logger.error(f"Search error: {e}")
         return []
+
+
+def _enhance_query(query: str) -> str:
+    """
+    ✅ جديد: تحسين نص الاستعلام قبل تحويله لـ vector
+    بيساعد على مطابقة أفضل مع نصوص الـ CV
+    """
+    # لو السؤال قصير جداً، نضيف سياق
+    if len(query.split()) < 4:
+        return f"Candidate with skills and experience in: {query}"
+    return query
 
 
 def get_indexed_count() -> int:
@@ -221,3 +257,23 @@ def get_indexed_count() -> int:
         return result["data"]["Aggregate"]["Candidate"][0]["meta"]["count"]
     except Exception:
         return 0
+
+
+# ─── Debug Helper ──────────────────────────────────────────
+def debug_search(query: str, top_k: int = 10) -> None:
+    """
+    ✅ جديد: أداة تشخيص لمعرفة scores الكاملة بدون فلتر
+    استخدمها لو النتائج مش صح عشان تشوف الأرقام
+    """
+    print(f"\n🔍 Debug search: '{query}'")
+    print("-" * 50)
+    results = search_candidates(query, top_k=top_k, min_score=0.0)
+    if not results:
+        print("❌ لا توجد نتائج أبداً — تحقق من Weaviate")
+        return
+    for r in results:
+        status = "✅" if r["similarity"] >= 50 else "⚠️"
+        print(f"{status} {r['file_name']}: {r['similarity']}% | {r.get('job_title','N/A')} | {r.get('top_category','N/A')}")
+    print("-" * 50)
+    print(f"💡 نصيحة: لو كل النتائج أقل من 50% → embedding text فقير")
+    print(f"💡 نصيحة: لو النتائج عالية بس مش الشخص الصح → مشكلة في البيانات المخزنة\n")
