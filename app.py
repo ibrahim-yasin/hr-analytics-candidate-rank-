@@ -3,7 +3,7 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 from pathlib import Path
-from hr_analytics.ingestion import load_all_cvs
+from hr_analytics.cv_extractor import load_all_cvs
 from hr_analytics.parser import parse_cv
 from hr_analytics.ranker import rank_candidates
 from hr_analytics.database import init_db, save_run, get_all_runs, get_run_results, compare_runs
